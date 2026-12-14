@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#102e3b">
-  <meta name="description" content="Find ROTE-LA accessories by serial or batch number and tick them off on your phone.">
+  <meta name="description" content="Find ROTE-LA accessories by serial, batch number or Asset ID and tick them off on your phone.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>ROTE-LA · Accessory check</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
@@ -17,8 +17,8 @@
   <header class="search-header">
     <div class="shell">
       <div class="brand-row"><a class="brand" href="./" aria-label="Accessory check home"><span class="brand-mark" aria-hidden="true">✓</span><span>Accessory check<small>ROTE-LA</small></span></a><button id="tools" class="button quiet-light" aria-haspopup="dialog">Report &amp; tools</button></div>
-      <label class="search-label" for="search">Serial / batch number</label>
-      <div class="search-box"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" type="search" placeholder="Type a serial or batch number" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"><button id="clear-search" aria-label="Clear search" hidden>✕</button></div>
+      <label class="search-label" for="search">Serial / batch number or Asset ID</label>
+      <div class="search-box"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" type="search" placeholder="Type a serial, batch number or Asset ID" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"><button id="clear-search" aria-label="Clear search" hidden>✕</button></div>
       <div class="search-options"><label><input type="checkbox" id="partial"> Contains match</label><span id="search-hint">Exact match · spaces ignored</span></div>
     </div>
   </header>
@@ -61,7 +61,7 @@
       <label class="field">Report name<input id="import-name" maxlength="250"></label>
       <label class="field">Site for rows where no site was read<input id="import-site" maxlength="500" placeholder="Enter the site shown in your report"><span id="site-help" class="small"></span></label>
       <label class="field">Expected accessory count <span class="small">(optional, from the PDF)</span><input id="expected-count" type="number" min="1" step="1" inputmode="numeric" placeholder="Compare with the imported count"></label>
-      <p class="small">Scroll across to review all fields. You can correct individual values below. Blank serial/batch values stay blank.</p>
+      <p class="small">Scroll across to review all fields. You can correct individual values below. Blank serial/batch and Asset ID values stay blank.</p>
       <div class="preview-scroll" tabindex="0" aria-label="Editable imported accessory preview"><table><thead><tr id="preview-head"></tr></thead><tbody id="preview-body"></tbody></table></div>
       <label class="review-check"><input id="confirm-review" type="checkbox"> I have checked the accessory count, sites and imported values against the PDF.</label>
       <p id="import-error" class="error-text" role="alert"></p><button id="confirm-import" class="button primary full">Start this checklist</button>
@@ -100,7 +100,7 @@ async function embeddedPdfLibrary() {
 const FIELDS = [
   ['site','Site'], ['accessory','Accessory number'], ['mainType','Main type'],
   ['detail','Subtype / detail'], ['shape','Shackle shape'], ['wll','WLL'],
-  ['assetStatus','Asset status'], ['serial','Serial / batch number']
+  ['assetStatus','Asset status'], ['serial','Serial / batch number'], ['assetId','Asset ID']
 ];
 const STORAGE_KEY = 'rote-la-checklist-v1';
 function normalise(value) {
@@ -121,6 +121,13 @@ function makeReport(id, name, rows, extra={}) {
   });
   return {id,name:text(name),assets,importedAt:new Date().toISOString(),...extra};
 }
+function refreshAssetIds(report, rows) {
+  // Keep the existing accessory IDs and ticks when this PDF is imported again.
+  const imported=makeReport(report.id,report.name,rows);
+  if(report.assets.length!==imported.assets.length || report.assets.some((a,i)=>a.id!==imported.assets[i].id))
+    throw new Error('This PDF already has a checklist with different accessory numbers, sites or serial/batch values. Save a backup and check the import against your existing checklist. Nothing has been changed.');
+  return {...report,assets:report.assets.map((a,i)=>({...a,assetId:imported.assets[i].assetId||a.assetId||''}))};
+}
 function matchingAssets(report, query='', options={}) {
   const q=normalise(query);
   return (report?.assets || []).filter(a => {
@@ -128,8 +135,10 @@ function matchingAssets(report, query='', options={}) {
     if(options.site && a.site!==options.site) return false;
     if(options.pendingOnly && a.completedAt) return false;
     if(!q) return true;
-    const candidate=normalise(a.serial);
-    return options.partial ? candidate.includes(q) : candidate===q;
+    return [a.serial,a.assetId].some(value=>{
+      const candidate=normalise(value);
+      return options.partial ? candidate.includes(q) : candidate===q;
+    });
   });
 }
 function counts(assets=[]) {
@@ -147,7 +156,7 @@ function validateBackup(input) {
     reportIds.add(r.id);
     const ids=new Set();
     const assets=r.assets.map(a=>{
-      if(!a||FIELDS.some(([k])=>typeof a[k]!=='string'||a[k].length>5000)||typeof a.id!=='string'||!a.id||a.id.length>20000||ids.has(a.id)||!a.accessory)
+      if(!a||FIELDS.some(([k])=>!(k==='assetId'&&a[k]===undefined)&&(typeof a[k]!=='string'||a[k].length>5000))||typeof a.id!=='string'||!a.id||a.id.length>20000||ids.has(a.id)||!a.accessory)
         throw new Error('This backup has an invalid accessory.');
       if(a.completedAt!==null && (typeof a.completedAt!=='string'||!Number.isFinite(Date.parse(a.completedAt))))
         throw new Error('This backup has an invalid completion date.');
@@ -168,6 +177,7 @@ function mergeBackup(current,incoming) {
         throw new Error(`The report “${next.name}” does not match the saved accessory list. Nothing was restored.`);
       next.assets.forEach((a,i)=>{
         const old=existing.assets[i];
+        if(!old.assetId&&a.assetId) old.assetId=a.assetId;
         if(a.completedAt && (!old.completedAt||a.completedAt>old.completedAt)) old.completedAt=a.completedAt;
       });
     }
@@ -190,7 +200,7 @@ function sampleReport() {
     {accessory:'D02',mainType:'Shackle',shape:'Bow',wll:'2000kg',serial:'DEMO-11',assetStatus:'Pass'},
     {accessory:'D03',mainType:'Flat Woven Fabric Sling',detail:'With connector',wll:'23kN',serial:'DEMO-2069',assetStatus:'Pass'},
     {accessory:'D04',mainType:'Flat Woven Fabric Sling',detail:'With connector',wll:'23kN',serial:'DEMO-2186',assetStatus:'Pass'},
-    {accessory:'D05',mainType:'Other',detail:'Half-coupler',wll:'100kg',serial:'',assetStatus:'Pass'},
+    {accessory:'D05',mainType:'Other',detail:'Half-coupler',wll:'100kg',serial:'',assetId:'DEMO-ID-05',assetStatus:'Pass'},
     {accessory:'D06',mainType:'Flat Woven Fabric Sling',wll:'24kN',serial:'',assetStatus:'Withdrawn'}
   ].map(a=>({...a,site:'Demonstration site'})),{demo:true});
 }
@@ -298,7 +308,7 @@ function parsePageRows(lines,header,columns,site='',pageNumber=1,layoutWarnings=
       // PDF.js can combine adjacent cells into one text item. Split such items
       // at word boundaries rather than dropping everything into the first cell.
       const spansBoundary=columns.some(c=>c.right>item.x+2&&c.right<item.x+item.width-2);
-      if(spansBoundary) layoutWarnings.push(`Page ${pageNumber}: some cell text crosses a column boundary. Verify the imported values, especially serial/batch numbers.`);
+      if(spansBoundary) layoutWarnings.push(`Page ${pageNumber}: some cell text crosses a column boundary. Verify the imported values, especially serial/batch numbers and Asset IDs.`);
       const pieces=spansBoundary?[...item.str.matchAll(/\S+/g)].map(m=>({str:m[0],x:item.x+item.width*m.index/item.str.length,width:item.width*m[0].length/item.str.length})):[item];
       for(const piece of pieces){
         const center=piece.x+Math.min(piece.width,3)/2;
@@ -347,6 +357,7 @@ async function readPdf(file,onProgress=()=>{}) {
       const grid=await extractGrid(page,pdfjs,vp);
       const layout=columnBounds(header,grid.vertical);
       if(layout.estimated) warnings.push(`Page ${p}: column positions were estimated. Check the preview carefully.`);
+      if(!layout.columns.some(c=>c.key==='assetId')) warnings.push(`Page ${p}: no Asset ID heading was recognised. Asset IDs will be blank on this page; check the PDF and preview.`);
       const missing=['accessory','mainType','detail','shape','wll','serial','assetStatus'].filter(k=>!layout.columns.some(c=>c.key===k));
       if(missing.length) throw new Error(`Page ${p}: required report headings were not recognised (${missing.join(', ')}). No report has been imported.`);
       const pageRows=parsePageRows(lines,header,layout.columns,site,p,warnings);
@@ -401,18 +412,19 @@ function render(){
   $('results-title').textContent=$('no-serial').checked?'No serial / batch number':$('search').value?`Matches for “${$('search').value.trim()}”`:'All accessories';
   $('results-counter').textContent=`${filtered.total} ${filtered.total===1?'accessory':'accessories'} · ${filtered.done} done · ${filtered.remaining} to do`;
   $('cards').replaceChildren(...list.map(assetCard));$('empty').hidden=!!list.length;
-  $('empty-message').textContent=$('search').value?'Check the number or try Contains match. Some accessories have no serial/batch recorded; use the No serial/batch filter to find those.':'No accessories match these filters. Try clearing them to see the whole report.';
+  $('empty-message').textContent=$('search').value?'Check the serial/batch number or Asset ID, or try Contains match. Use the No serial/batch filter to find accessories without a serial/batch number.':'No accessories match these filters. Try clearing them to see the whole report.';
 }
 function assetCard(asset){
   const card=node('article',`asset-card${asset.completedAt?' is-done':''}`),body=node('div','card-body'),top=node('div','card-top'),heading=node('div');
   heading.append(node('p','accessory-number',`ACCESSORY ${asset.accessory}`),node('h2','asset-type',asset.mainType||'Type not recorded'));
   const status=node('span',`status${asset.assetStatus.toLowerCase()==='pass'?' pass':asset.assetStatus?' attention':''}`,asset.assetStatus||'Status not recorded');status.setAttribute('aria-label',`Asset status: ${asset.assetStatus||'not recorded'}`);top.append(heading,status);
   const serial=node('p','serial-tag','Serial / batch number');serial.append(node('strong','',asset.serial||'Not recorded'));
+  const assetId=node('p','serial-tag','Asset ID');assetId.append(node('strong','',asset.assetId||'Not recorded'));
   const details=node('dl','detail-grid');
   for(const [key,label] of [['site','Site'],['detail','Subtype / detail'],['shape','Shackle shape'],['wll','WLL']]){
     const item=node('div',key==='site'||key==='detail'?'span-two':'');item.append(node('dt','',label),node('dd','',asset[key]||'Not recorded'));details.append(item);
   }
-  body.append(top,serial,details);
+  body.append(top,serial,assetId,details);
   const complete=node('label','complete-label'),check=node('input');check.type='checkbox';check.checked=!!asset.completedAt;check.setAttribute('aria-label',`Accessory ${asset.accessory}: mark as done`);
   const label=node('span','',asset.completedAt?'Done':'Mark as done');
   if(asset.completedAt){const date=new Date(asset.completedAt);label.append(node('small','',date.toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})));}
@@ -432,7 +444,7 @@ $('search').addEventListener('keydown',e=>{if(e.key==='Enter')e.currentTarget.bl
 $('clear-search').addEventListener('click',()=>{$('search').value='';render();$('search').focus();});
 $('empty-clear').addEventListener('click',()=>{resetFilters();render();});
 $('report-select').addEventListener('change',e=>{save({...state,activeId:e.target.value});resetFilters();render();});
-$('try-sample').addEventListener('click',()=>{const sample=sampleReport();save({reports:[...state.reports.filter(r=>r.id!==sample.id),sample],activeId:sample.id});resetFilters();render();notice('Demo loaded. Try DEMO-11 for two shackles, or use the No serial/batch filter.');});
+$('try-sample').addEventListener('click',()=>{const sample=sampleReport();save({reports:[...state.reports.filter(r=>r.id!==sample.id),sample],activeId:sample.id});resetFilters();render();notice('Demo loaded. Try DEMO-11 for two shackles, or DEMO-ID-05 to find an accessory by Asset ID.');});
 function choosePdf(){if(busy)return;closeDialog('tools-dialog');$('pdf-file').value='';$('pdf-file').click();}
 for(const id of ['welcome-import','import-pdf'])$(id).addEventListener('click',choosePdf);
 $('pdf-file').addEventListener('change',async e=>{
@@ -472,8 +484,9 @@ $('confirm-import').addEventListener('click',()=>{
     const existing=state.reports.find(r=>r.id===pendingImport.id);
     if(existing){
       if(existing.assets.length!==rows.length)throw new Error('This PDF already has a saved checklist with a different number of rows. Save a backup and review the existing report before replacing it.');
-      notice('This PDF already has a checklist. Its saved ticks have been kept.');
-      save({...state,activeId:existing.id});
+      const refreshed=refreshAssetIds(existing,rows);
+      save({...state,reports:state.reports.map(r=>r.id===existing.id?refreshed:r),activeId:existing.id});
+      notice('Asset IDs updated from this PDF. All saved ticks have been kept.');
     }else{
       const report=makeReport(pendingImport.id,$('import-name').value,rows,{pageCount:pendingImport.pageCount});
       save({reports:[...state.reports,report],activeId:report.id});notice(`${report.assets.length} accessories imported. Your checklist is ready.`);
